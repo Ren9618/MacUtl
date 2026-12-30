@@ -1,0 +1,75 @@
+name: MacUtl arm64 verification
+on:
+  push:
+    branches: ['verify/macutl-0.8.12-mac.1']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_FROM_API: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve pinned submodules and macOS translations
+        run: |
+          set -euo pipefail
+          uname -m | grep -x arm64
+          git submodule update --init --depth 1 -- assets sdk i18n
+          git -C i18n apply ../patches/i18n-macutl-ja.patch
+          rustc --version
+          df -h .
+      - name: Install Homebrew FFmpeg 9.0.2 with matching dependencies
+        run: |
+          set -euo pipefail
+          tap="$(brew --repository homebrew/core)"
+          sha=df0f5973faba506285051a1a21b1baa1e166719a
+          git init -q "$tap"
+          git -C "$tap" fetch --quiet --depth=1 https://github.com/Homebrew/homebrew-core.git "$sha"
+          git -C "$tap" checkout --quiet --detach FETCH_HEAD
+          brew install --force-bottle ffmpeg pkgconf protobuf
+          ffmpeg -version
+          ffmpeg -version | grep 'ffmpeg version 9.0.2'
+          pkg-config --modversion libavcodec
+          echo "LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            slang
+          key: macutl-arm64-0.8.12-${{ hashFiles('Cargo.lock') }}
+      - name: Build and package
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cargo xtask package --release
+          codesign --verify --deep --strict target/bundle/MacUtl.app
+          plutil -p target/bundle/MacUtl.app/Contents/Info.plist
+          hdiutil verify target/bundle/MacUtl-0.8.12-macos.dmg
+          unzip -tq target/bundle/MacUtl-0.8.12-macos.zip
+          shasum -a 256 target/bundle/MacUtl-0.8.12-macos.{dmg,zip}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: MacUtl-0.8.12-macos
+          path: |
+            target/bundle/MacUtl-0.8.12-macos.dmg
+            target/bundle/MacUtl-0.8.12-macos.zip
+          if-no-files-found: error
+          retention-days: 5
+      - name: Test export regressions
+        run: |
+          export PATH="$PWD/slang/bin:$PATH"
+          export SLANG_DIR="$PWD/slang"
+          cargo test --locked --release -p NeoUtl project::export::tests
