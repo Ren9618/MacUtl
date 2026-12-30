@@ -2,7 +2,7 @@ use crate::app::state::{self as app_state, SharedAppState};
 use prost::Message;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportCodec {
@@ -146,12 +146,14 @@ pub enum QueueState {
     Running,
     CancelRequested,
     Completed,
+    Failed,
 }
 
 pub struct QueuedJob {
     pub job: ExportJob,
     pub project_dir: PathBuf,
     pub id: u64,
+    result: mpsc::Sender<Result<(), String>>,
 }
 pub struct JobHandle {
     pub id: u64,
@@ -181,7 +183,12 @@ impl RenderQueue {
             })),
         }
     }
-    pub fn enqueue(&self, mut job: ExportJob, project_dir: PathBuf) -> u64 {
+    pub fn enqueue(
+        &self,
+        mut job: ExportJob,
+        project_dir: PathBuf,
+    ) -> mpsc::Receiver<Result<(), String>> {
+        let (result, receiver) = mpsc::channel();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         job.cancel = Some(cancel);
         let mut q = self.inner.lock().unwrap();
@@ -191,8 +198,9 @@ impl RenderQueue {
             job,
             project_dir,
             id,
+            result,
         });
-        id
+        receiver
     }
     pub fn pending_count(&self) -> usize {
         self.inner.lock().unwrap().jobs.len()
@@ -209,19 +217,36 @@ impl RenderQueue {
         }
     }
     pub fn start(&self, state: SharedAppState) {
+        self.start_with(move |dir, job| {
+            app_state::activate_session_by_dir(&state, dir)?;
+            run(&state, job)
+        });
+    }
+
+    fn start_with(
+        &self,
+        execute: impl Fn(&Path, ExportJob) -> Result<(), String> + Send + 'static,
+    ) {
         {
-            let q = self.inner.lock().unwrap();
+            let mut q = self.inner.lock().unwrap();
             if q.state == QueueState::Running || q.state == QueueState::CancelRequested {
                 return;
             }
+            // Claim the queue before spawning so a second start cannot race us.
+            q.state = QueueState::Running;
         }
         let inner = self.inner.clone();
         std::thread::spawn(move || {
+            let mut failed = false;
             loop {
                 let next = {
                     let mut q = inner.lock().unwrap();
                     let Some(item) = q.jobs.pop_front() else {
-                        q.state = QueueState::Completed;
+                        q.state = if failed {
+                            QueueState::Failed
+                        } else {
+                            QueueState::Completed
+                        };
                         q.current = None;
                         break;
                     };
@@ -233,15 +258,14 @@ impl RenderQueue {
                     q.state = QueueState::Running;
                     item
                 };
-                if let Err(error) = app_state::activate_session_by_dir(&state, &next.project_dir) {
-                    eprintln!("[NeoUtl][export] キュージョブをスキップ: {error}");
-                    let mut q = inner.lock().unwrap();
-                    q.current = None;
-                    continue;
+                let result = execute(&next.project_dir, next.job);
+                if let Err(error) = &result {
+                    failed = true;
+                    eprintln!("[NeoUtl][export] job_id={}: {error}", next.id);
                 }
-                let _ = run(&state, next.job);
-                let mut q = inner.lock().unwrap();
-                q.current = None;
+                inner.lock().unwrap().current = None;
+                // A closed dialog must not prevent the next job from starting.
+                let _ = next.result.send(result);
             }
         });
     }
@@ -324,13 +348,22 @@ fn mix_timeline_audio(
     Ok(())
 }
 
-pub fn run(state: &SharedAppState, mut job: ExportJob) -> Result<(), String> {
-    if job.end_frame < job.start_frame {
+pub fn validate_range(start: i32, end: i32, last: i32) -> Result<(), String> {
+    if start < 0 || end < start || end > last || end == i32::MAX {
         return Err(format!(
-            "終了フレーム({})が開始フレーム({})より前です",
-            job.end_frame, job.start_frame
+            "開始・終了フレームを 0～{last} の範囲で、開始 ≤ 終了となるように指定してください（開始 {start}、終了 {end}）。"
         ));
     }
+    Ok(())
+}
+
+pub fn run(state: &SharedAppState, mut job: ExportJob) -> Result<(), String> {
+    let world_holder = app_state::active_world(state);
+    validate_range(
+        job.start_frame,
+        job.end_frame,
+        world_holder.lock().unwrap().total_frames(),
+    )?;
     if let Some(parent) = job.output_path.parent()
         && !parent.as_os_str().is_empty()
         && !parent.exists()
@@ -346,7 +379,6 @@ pub fn run(state: &SharedAppState, mut job: ExportJob) -> Result<(), String> {
         return Err("キャンセル済み".to_owned());
     }
 
-    let world_holder = app_state::active_world(state);
     let engine_holder = app_state::active_engine(state);
     let (width, height, fps) = {
         let world = world_holder.lock().unwrap();
@@ -417,9 +449,65 @@ pub fn run(state: &SharedAppState, mut job: ExportJob) -> Result<(), String> {
             .encode_rgba8(&rgba8)
             .map_err(|e| format!("エンコード失敗(frame={frame}): {e}"))?;
         if let Some(progress) = &mut job.progress {
-            progress(frame, job.end_frame);
+            progress(
+                frame - job.start_frame + 1,
+                job.end_frame - job.start_frame + 1,
+            );
         }
     }
 
     encoder.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn inclusive_frame_range() {
+        assert!(validate_range(100, 50, 300).is_err());
+        assert!(validate_range(-1, 0, 300).is_err());
+        assert!(validate_range(0, 301, 300).is_err());
+        assert!(validate_range(0, 0, 0).is_ok());
+        assert!(validate_range(300, 300, 300).is_ok());
+        assert!(validate_range(0, 300, 300).is_ok());
+    }
+
+    #[test]
+    fn errors_reach_the_right_dialog_and_queue_continues() {
+        let queue = RenderQueue::new();
+        let enqueue = |dir: &str| {
+            queue.enqueue(
+                ExportJob {
+                    output_path: "test.mp4".into(),
+                    codec: ExportCodec::H264,
+                    backend: EncoderBackend::Auto,
+                    average_bitrate: 8000000,
+                    max_bitrate: 12000000,
+                    start_frame: 0,
+                    end_frame: 1,
+                    progress: None,
+                    cancel: None,
+                },
+                dir.into(),
+            )
+        };
+        let first = enqueue("bad");
+        let second = enqueue("good");
+        queue.start_with(|dir, _| {
+            if dir == Path::new("bad") {
+                Err("encoder failed".into())
+            } else {
+                Ok(())
+            }
+        });
+        let timeout = Duration::from_secs(5);
+        assert_eq!(
+            first.recv_timeout(timeout).unwrap(),
+            Err("encoder failed".into())
+        );
+        assert_eq!(second.recv_timeout(timeout).unwrap(), Ok(()));
+        assert_eq!(queue.pending_count(), 0);
+    }
 }

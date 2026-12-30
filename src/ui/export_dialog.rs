@@ -1,11 +1,13 @@
 use crate::app::state::SharedAppState;
 use crate::infra::localization::tr;
-use crate::project::export::{EncoderBackend, ExportCodec, ExportJob, ExportPreset};
+use crate::project::export::{
+    EncoderBackend, ExportCodec, ExportJob, ExportPreset, validate_range,
+};
 use crate::ui::ui_ext::{col_style, row_end_style, row_style};
 use egui::{Context, Ui};
 use egui_taffy::{TuiBuilderLogic, tui};
 use elegance::{Button, ProgressBar, SegmentedControl, Slider, TextInput};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 pub struct ExportDialog {
     pub open: bool,
@@ -27,6 +29,7 @@ pub struct ExportDialog {
     status_text: String,
     status_is_error: bool,
     active_queue: Option<crate::project::export::RenderQueue>,
+    result: Option<mpsc::Receiver<Result<(), String>>>,
 }
 
 impl ExportDialog {
@@ -49,6 +52,7 @@ impl ExportDialog {
             status_text: String::new(),
             status_is_error: false,
             active_queue: None,
+            result: None,
         }
     }
 
@@ -163,10 +167,16 @@ impl ExportDialog {
     }
 
     fn start_export(&mut self, state: &SharedAppState) {
-        if self.output_path.is_empty() {
+        if self.output_path.trim().is_empty() || self.result.is_some() {
+            return;
+        }
+        if let Err(message) = validate_range(self.start_frame, self.end_frame, self.total_frames) {
+            self.status_is_error = true;
+            self.status_text = message;
             return;
         }
 
+        *self.progress.lock().unwrap() = (0, self.end_frame - self.start_frame + 1);
         let progress = self.progress.clone();
         let job = ExportJob {
             output_path: self.output_path.clone().into(),
@@ -201,30 +211,41 @@ impl ExportDialog {
             let s = state.lock().unwrap();
             s.render_queue.clone()
         };
-        queue.enqueue(job, project_dir);
+        self.result = Some(queue.enqueue(job, project_dir));
         queue.start(state.clone());
         let pending = queue.pending_count();
         self.active_queue = Some(queue);
         self.status_text = format!("{}({pending}件待機中)", t!("レンダーキューに追加しました"));
     }
 
-    pub fn show(&mut self, _ctx: &Context, ui: &mut Ui, state: &SharedAppState) {
+    pub fn show(&mut self, ctx: &Context, ui: &mut Ui, state: &SharedAppState) {
         if !self.open {
             return;
         }
 
+        if let Some(receiver) = &self.result {
+            let outcome = match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("書き出し処理が中断されました。".into()))
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    None
+                }
+            };
+            if let Some(result) = outcome {
+                self.status_is_error = result.is_err();
+                self.status_text = match result {
+                    Ok(()) => "書き出しが完了しました。".into(),
+                    Err(error) => format!("書き出しを完了できませんでした。{error}"),
+                };
+                self.result = None;
+                self.active_queue = None;
+            }
+        }
         let (progress_current, progress_total) = *self.progress.lock().unwrap();
-        let queue_running = self
-            .active_queue
-            .as_ref()
-            .map(|q| {
-                matches!(
-                    q.state(),
-                    crate::project::export::QueueState::Running
-                        | crate::project::export::QueueState::CancelRequested
-                )
-            })
-            .unwrap_or(false);
+        let queue_running = self.result.is_some();
 
         let mut close_requested = false;
         egui::CentralPanel::default().show(ui, |ui| {
@@ -343,11 +364,7 @@ impl ExportDialog {
                     });
                 });
 
-            let end_max = if self.total_frames > 0 {
-                self.total_frames - 1
-            } else {
-                0
-            };
+            let end_max = self.total_frames.max(0);
             tui(ui, ui.id().with("frame_range_row"))
                 .style(row_style(16.0))
                 .show(|tui| {
@@ -364,7 +381,7 @@ impl ExportDialog {
                             ui.label(t!("終了フレーム"));
                         });
                         tui.ui(|ui| {
-                            ui.add(Slider::new(&mut self.end_frame, 1..=self.total_frames));
+                            ui.add(Slider::new(&mut self.end_frame, 0..=end_max));
                         });
                     });
                 });
@@ -383,7 +400,10 @@ impl ExportDialog {
                 ui.add(ProgressBar::new(fraction));
             }
 
-            if !self.status_text.is_empty() {
+            let range = validate_range(self.start_frame, self.end_frame, self.total_frames);
+            if !queue_running && let Err(message) = &range {
+                ui.colored_label(egui::Color32::from_rgb(0xd9, 0x4f, 0x4f), message);
+            } else if !self.status_text.is_empty() {
                 let color = if self.status_is_error {
                     egui::Color32::from_rgb(0xd9, 0x4f, 0x4f)
                 } else {
@@ -414,7 +434,8 @@ impl ExportDialog {
                         }
                     });
                     tui.ui(|ui| {
-                        let start_enabled = !queue_running && !self.output_path.is_empty();
+                        let start_enabled =
+                            !queue_running && range.is_ok() && !self.output_path.trim().is_empty();
                         if ui
                             .add_enabled(start_enabled, Button::new(tr("書き出し")))
                             .clicked()

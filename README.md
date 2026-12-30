@@ -75,7 +75,7 @@ macOS 27.0 未満では、同梱 dylib のロードに失敗する可能性が�
 
 ## インストール
 
-1. [Releases](https://github.com/Ren9618/MacUtl/releases) から `MacUtl-0.8.11-macos.dmg` をダウンロードします。
+1. [Releases](https://github.com/Ren9618/MacUtl/releases) から `MacUtl-0.8.12-macos.dmg` をダウンロードします。
 2. DMG を開き、`MacUtl.app` を `Applications` フォルダへドラッグします。
 3. `/Applications/MacUtl.app` を起動します。
 
@@ -178,8 +178,8 @@ cargo xtask package --release
 生成物:
 
 - `target/bundle/MacUtl.app`
-- `target/bundle/MacUtl-0.8.11-macos.dmg`
-- `target/bundle/MacUtl-0.8.11-macos.zip`
+- `target/bundle/MacUtl-0.8.12-macos.dmg`
+- `target/bundle/MacUtl-0.8.12-macos.zip`
 
 サブモジュール（`assets` / `i18n` / `sdk` / `wiki`）は参照のまま維持しています。`--recurse-submodules` を忘れた場合は `git submodule update --init --recursive` を実行してください。
 

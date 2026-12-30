@@ -409,7 +409,7 @@ def main() -> None:
     if effect_count != EFFECT_COUNT:
         fail(f"effects プラグイン数が {effect_count} 件です（期待値 {EFFECT_COUNT}）")
 
-    version = "0.8.11"
+    version = "0.8.12"
     cargo_toml = (workspace_root / "Cargo.toml").read_text(encoding="utf-8")
     match = re.search(r'^version\s*=\s*"([^"]+)"', cargo_toml, re.MULTILINE)
     if match:
@@ -465,7 +465,7 @@ def main() -> None:
     (resources_dir / "SOURCE.txt").write_text(
         "MacUtl corresponding source:\n"
         "https://github.com/Ren9618/MacUtl\n"
-        "Tag: v0.8.11-mac.1 (base: NeoUtl 0.8.11, 0ead39350db55996810de53da79d02fbc98355f5)\n"
+        f"Tag: v{version}-mac.1 (base: NeoUtl 0.8.11, 0ead39350db55996810de53da79d02fbc98355f5)\n"
         "License: AGPL-3.0-or-later\n"
         "\n"
         "Bundled FFmpeg 9.0.2 is an unmodified Homebrew build (GPL-3.0-or-later).\n"

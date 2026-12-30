@@ -2,7 +2,7 @@
 
 - **Upstream**: NeoUtl v0.8.11, commit `0ead39350db55996810de53da79d02fbc98355f5`
   (<https://codeberg.org/taisho-guy/NeoUtl>)
-- **Fork**: MacUtl 0.8.11 (macOS fork; Phase 8)
+- **Fork**: MacUtl 0.8.12 (macOS fork)
 - **Change date**: 2026-11-12 (initial release), 2026-11-13 (Phase 7),
   2026-11-17 (Phase 8)
 - **License**: GNU Affero General Public License, version 3 or later
@@ -75,7 +75,7 @@ unchanged for compatibility and upstream tracking.
   - copies `LICENSE`, `THIRD_PARTY_NOTICES.md`, `MACOS_CHANGES.md`, and
     `third_party/licenses/` into `Contents/Resources`;
   - applies an ad-hoc signature (`codesign --sign -`) from the inside out;
-  - creates `MacUtl-0.8.11-macos.dmg` and `.zip`.
+  - creates `MacUtl-0.8.12-macos.dmg` and `.zip`.
 - Product name changed to **MacUtl** for user-visible surfaces:
   - `.app` name: `MacUtl.app`;
   - `CFBundleName` / `CFBundleDisplayName`: `MacUtl`;
@@ -179,3 +179,7 @@ must exactly match the release build without running xtask, apply
 
 MacUtl is an unofficial fork. It is not the official AviUtl or NeoUtl, and it
 is not affiliated with or endorsed by their authors.
+
+## 0.8.12-mac.1
+
+- Validate inclusive export ranges before submission. Report the result of each export in its dialog, including session and encoder errors.
