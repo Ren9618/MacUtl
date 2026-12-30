@@ -9,6 +9,15 @@ use egui_taffy::{TuiBuilderLogic, tui};
 use elegance::{Button, ProgressBar, SegmentedControl, Slider, TextInput};
 use std::sync::{Arc, Mutex, mpsc};
 
+fn show_status(ui: &mut Ui, message: &str, is_error: bool) {
+    let color = if is_error {
+        egui::Color32::from_rgb(0xd9, 0x4f, 0x4f)
+    } else {
+        egui::Color32::from_rgb(0x4f, 0xd9, 0x7a)
+    };
+    ui.add(egui::Label::new(egui::RichText::new(message).color(color)).truncate());
+}
+
 pub struct ExportDialog {
     pub open: bool,
     presets: Vec<ExportPreset>,
@@ -386,7 +395,8 @@ impl ExportDialog {
                     });
                 });
 
-            if queue_running {
+            let range = validate_range(self.start_frame, self.end_frame, self.total_frames);
+            if queue_running && progress_current > 0 {
                 ui.label(
                     t!("書き出し中: {progress_current} / {progress_total}")
                         .replace("{progress_current}", &progress_current.to_string())
@@ -398,18 +408,10 @@ impl ExportDialog {
                     0.0
                 };
                 ui.add(ProgressBar::new(fraction));
-            }
-
-            let range = validate_range(self.start_frame, self.end_frame, self.total_frames);
-            if !queue_running && let Err(message) = &range {
-                ui.colored_label(egui::Color32::from_rgb(0xd9, 0x4f, 0x4f), message);
+            } else if !queue_running && let Err(message) = &range {
+                show_status(ui, message, true);
             } else if !self.status_text.is_empty() {
-                let color = if self.status_is_error {
-                    egui::Color32::from_rgb(0xd9, 0x4f, 0x4f)
-                } else {
-                    egui::Color32::from_rgb(0x4f, 0xd9, 0x7a)
-                };
-                ui.colored_label(color, &self.status_text);
+                show_status(ui, &self.status_text, self.status_is_error);
             }
 
             ui.separator();
@@ -446,5 +448,26 @@ impl ExportDialog {
                 });
         });
         self.open = !close_requested;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_encoder_error_keeps_export_actions_in_view() {
+        let message = format!(
+            "書き出しを完了できませんでした。avio_open 失敗: {}",
+            "a".repeat(1024)
+        );
+        let _ = Context::default().run_ui(egui::RawInput::default(), |ui| {
+            ui.set_max_width(400.0);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let before = ui.available_width();
+            show_status(ui, &message, true);
+            assert!(ui.min_rect().width() <= before);
+            assert_eq!(ui.available_width(), before);
+        });
     }
 }

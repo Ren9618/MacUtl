@@ -4,7 +4,7 @@
   (<https://codeberg.org/taisho-guy/NeoUtl>)
 - **Fork**: MacUtl 0.8.12 (macOS fork)
 - **Change date**: 2026-11-12 (initial release), 2026-11-13 (Phase 7),
-  2026-11-17 (Phase 8)
+  2026-11-17 (Phase 8), 2026-12-30 (0.8.12-mac.1)
 - **License**: GNU Affero General Public License, version 3 or later
   (see `LICENSE`; upstream copyright notices are retained)
 
@@ -183,3 +183,4 @@ is not affiliated with or endorsed by their authors.
 ## 0.8.12-mac.1
 
 - Validate inclusive export ranges before submission. Report the result of each export in its dialog, including session and encoder errors.
+- Replace the queue notice with progress once encoding starts. Keep the controls visible after a long error. Hover over a shortened message to read the full text.
